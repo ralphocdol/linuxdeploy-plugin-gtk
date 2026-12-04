@@ -1,7 +1,12 @@
 #! /usr/bin/env bash
 
-# GTK3 environment variables: https://developer.gnome.org/gtk3/stable/gtk-running.html
-# GTK4 environment variables: https://developer.gnome.org/gtk4/stable/gtk-running.html
+# linuxdeploy GTK plugin, trimmed down for ffpwa-manager:
+#   - GTK4 only (no GTK2/GTK3 handling, no version auto-detection)
+#   - Wayland only (GDK_BACKEND=wayland)
+#   - no theme override: libadwaita styles itself and GTK follows the session
+#   - no GObject-introspection typelibs (a Rust app does not use them)
+#
+# GTK4 environment variables: https://docs.gtk.org/gtk4/running.html
 
 # abort on all errors
 set -e
@@ -16,23 +21,10 @@ SCRIPT="$(basename "$(readlink -f "$0")")"
 show_usage() {
     echo "Usage: $SCRIPT --appdir <path to AppDir>"
     echo
-    echo "Bundles resources for applications that use GTK into an AppDir"
+    echo "Bundles GTK4 resources into an AppDir"
     echo
     echo "Required variables:"
     echo "  LINUXDEPLOY=\".../linuxdeploy\" path to linuxdeploy (e.g., AppImage); set automatically when plugin is run directly by linuxdeploy"
-    echo
-    echo "Optional variables:"
-    echo "  DEPLOY_GTK_VERSION (major version of GTK to deploy, e.g. '2', '3' or '4'; auto-detect by default)"
-}
-
-variable_is_true() {
-    local var="$1"
-
-    if [ -n "$var" ] && { [ "$var" == "true" ] || [ "$var" -gt 0 ]; } 2> /dev/null; then
-        return 0 # true
-    else
-        return 1 # false
-    fi
 }
 
 get_pkgconf_variable() {
@@ -83,8 +75,6 @@ get_triplet_path() {
     fi
 }
 
-
-
 search_library_path() {
     PATH_ARRAY=(
         "$(get_triplet_path)"
@@ -125,7 +115,6 @@ search_tool() {
     done
 }
 
-DEPLOY_GTK_VERSION="${DEPLOY_GTK_VERSION:-0}" # When not set by user, this variable use the integer '0' as a sentinel value
 APPDIR=
 
 while [ "$1" != "" ]; do
@@ -162,7 +151,7 @@ mkdir -p "$APPDIR"
 
 . /etc/os-release
 if [ "$ID" = "debian" ] || [ "$ID" = "ubuntu" ]; then
-    if ! command -v dpkg-architecture  &>/dev/null; then
+    if ! command -v dpkg-architecture &>/dev/null; then
         echo -e "$0: dpkg-architecture not found.\nInstall dpkg-dev then re-run the plugin."
         exit 1
     fi
@@ -190,35 +179,6 @@ if [ -z "$LINUXDEPLOY" ]; then
     exit 1
 fi
 
-gtk_versions=0 # Count major versions of GTK when auto-detect GTK version
-if [ "$DEPLOY_GTK_VERSION" -eq 0 ]; then
-    echo "Determining which GTK version to deploy"
-    while IFS= read -r -d '' file; do
-        if [ "$DEPLOY_GTK_VERSION" -ne 2 ] && ldd "$file" | grep -q "libgtk-x11-2.0.so"; then
-            DEPLOY_GTK_VERSION=2
-            gtk_versions="$((gtk_versions+1))"
-        fi
-        if [ "$DEPLOY_GTK_VERSION" -ne 3 ] && ldd "$file" | grep -q "libgtk-3.so"; then
-            DEPLOY_GTK_VERSION=3
-            gtk_versions="$((gtk_versions+1))"
-        fi
-        if [ "$DEPLOY_GTK_VERSION" -ne 4 ] && ldd "$file" | grep -q "libgtk-4.so"; then
-            DEPLOY_GTK_VERSION=4
-            gtk_versions="$((gtk_versions+1))"
-        fi
-    done < <(find "$APPDIR/usr/bin" -executable -type f -print0)
-fi
-
-if [ "$gtk_versions" -gt 1 ]; then
-    echo "$0: can not deploy multiple GTK versions at the same time."
-    echo "Please set DEPLOY_GTK_VERSION to {2, 3, 4}."
-    exit 1
-elif [ "$DEPLOY_GTK_VERSION" -eq 0 ]; then
-    echo "$0: failed to auto-detect GTK version."
-    echo "Please set DEPLOY_GTK_VERSION to {2, 3, 4}."
-    exit 1
-fi
-
 echo "Installing AppRun hook"
 HOOKSDIR="$APPDIR/apprun-hooks"
 HOOKFILE="$HOOKSDIR/linuxdeploy-plugin-gtk.sh"
@@ -226,22 +186,10 @@ mkdir -p "$HOOKSDIR"
 cat > "$HOOKFILE" <<\EOF
 #! /usr/bin/env bash
 
-COLOR_SCHEME="$(dbus-send --session --dest=org.freedesktop.portal.Desktop --type=method_call --print-reply --reply-timeout=1000 /org/freedesktop/portal/desktop org.freedesktop.portal.Settings.Read 'string:org.freedesktop.appearance' 'string:color-scheme' 2> /dev/null | tail -n1 | cut -b35- | cut -d' ' -f2 || printf '')"
-if [ -z "$COLOR_SCHEME" ]; then
-    COLOR_SCHEME="$(gsettings get org.gnome.desktop.interface color-scheme 2> /dev/null || printf '')"
-fi
-case "$COLOR_SCHEME" in
-    "1"|"'prefer-dark'")  GTK_THEME_VARIANT="dark";;
-    "2"|"'prefer-light'") GTK_THEME_VARIANT="light";;
-    *)                    GTK_THEME_VARIANT="light";;
-esac
-APPIMAGE_GTK_THEME="${APPIMAGE_GTK_THEME:-"Adwaita:$GTK_THEME_VARIANT"}" # Allow user to override theme (discouraged)
-
 export APPDIR="${APPDIR:-"$(dirname "$(realpath "$0")")"}" # Workaround to run extracted AppImage
 export GTK_DATA_PREFIX="$APPDIR"
-export GTK_THEME="$APPIMAGE_GTK_THEME" # Custom themes are broken
-export GDK_BACKEND=x11 # Crash with Wayland backend on Wayland
-export XDG_DATA_DIRS="$APPDIR/usr/share:/usr/share:$XDG_DATA_DIRS" # g_get_system_data_dirs() from GLib
+export GDK_BACKEND=wayland # This app is Wayland-only: no X11, no XWayland
+export XDG_DATA_DIRS="$APPDIR/usr/share:/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}" # g_get_system_data_dirs() from GLib
 EOF
 
 echo "Installing GLib schemas"
@@ -253,61 +201,15 @@ cat >> "$HOOKFILE" <<EOF
 export GSETTINGS_SCHEMA_DIR="\$APPDIR/$glib_schemasdir"
 EOF
 
-echo "Installing GIRepository Typelibs"
-gi_typelibsdir="$(get_pkgconf_variable "typelibdir" "gobject-introspection-1.0" "$LD_GTK_LIBRARY_PATH/girepository-1.0")"
-copy_lib_tree "$gi_typelibsdir" "$APPDIR/"
+echo "Installing GTK 4.0 modules"
+gtk4_exec_prefix="$(get_pkgconf_variable "exec_prefix" "gtk4" "/usr")"
+gtk4_libdir="$(get_pkgconf_variable "libdir" "gtk4")/gtk-4.0"
+gtk4_path="$gtk4_libdir"
+copy_lib_tree "$gtk4_libdir" "$APPDIR/"
 cat >> "$HOOKFILE" <<EOF
-export GI_TYPELIB_PATH="\$APPDIR/${gi_typelibsdir/$LD_GTK_LIBRARY_PATH//usr/lib}"
-EOF
-
-case "$DEPLOY_GTK_VERSION" in
-    2)
-        # https://github.com/linuxdeploy/linuxdeploy-plugin-gtk/pull/20#issuecomment-826354261
-        echo "WARNING: Gtk+2 applications are not fully supported by this plugin"
-        ;;
-    3)
-        echo "Installing GTK 3.0 modules"
-        gtk3_exec_prefix="$(get_pkgconf_variable "exec_prefix" "gtk+-3.0" "/usr")"
-        gtk3_libdir="$(get_pkgconf_variable "libdir" "gtk+-3.0" "$LD_GTK_LIBRARY_PATH")/gtk-3.0"
-        gtk3_path="$gtk3_libdir"
-        gtk3_immodulesdir="$gtk3_libdir/$(get_pkgconf_variable "gtk_binary_version" "gtk+-3.0" "3.0.0")/immodules"
-        gtk3_printbackendsdir="$gtk3_libdir/$(get_pkgconf_variable "gtk_binary_version" "gtk+-3.0" "3.0.0")/printbackends"
-        gtk3_immodules_cache_file="$(dirname "$gtk3_immodulesdir")/immodules.cache"
-        gtk3_immodules_query="$(search_tool "gtk-query-immodules-3.0" "libgtk-3-0")"
-        copy_lib_tree "$gtk3_libdir" "$APPDIR/"
-        cat >> "$HOOKFILE" <<EOF
-export GTK_EXE_PREFIX="\$APPDIR/$gtk3_exec_prefix"
-export GTK_PATH="\$APPDIR/${gtk3_path/$LD_GTK_LIBRARY_PATH//usr/lib}"
-export GTK_IM_MODULE_FILE="\$APPDIR/${gtk3_immodules_cache_file/$LD_GTK_LIBRARY_PATH//usr/lib}"
-EOF
-
-        if [ -x "$gtk3_immodules_query" ]; then
-            echo "Updating immodules cache in $APPDIR/${gtk3_immodules_cache_file/$LD_GTK_LIBRARY_PATH//usr/lib}"
-            "$gtk3_immodules_query" > "$APPDIR/${gtk3_immodules_cache_file/$LD_GTK_LIBRARY_PATH//usr/lib}"
-        else
-            echo "WARNING: gtk-query-immodules-3.0 not found"
-        fi
-        if [ ! -f "$APPDIR/${gtk3_immodules_cache_file/$LD_GTK_LIBRARY_PATH//usr/lib}" ]; then
-            echo "WARNING: immodules.cache file is missing"
-        fi
-        sed -i "s|$gtk3_libdir/3.0.0/immodules/||g" "$APPDIR/${gtk3_immodules_cache_file/$LD_GTK_LIBRARY_PATH//usr/lib}"
-        ;;
-    4)
-        echo "Installing GTK 4.0 modules"
-        gtk4_exec_prefix="$(get_pkgconf_variable "exec_prefix" "gtk4" "/usr")"
-        gtk4_libdir="$(get_pkgconf_variable "libdir" "gtk4")/gtk-4.0"
-        gtk4_path="$gtk4_libdir"
-        copy_lib_tree "$gtk4_libdir" "$APPDIR/"
-        cat >> "$HOOKFILE" <<EOF
 export GTK_EXE_PREFIX="\$APPDIR/$gtk4_exec_prefix"
 export GTK_PATH="\$APPDIR/${gtk4_path/$LD_GTK_LIBRARY_PATH//usr/lib}"
 EOF
-        ;;
-    *)
-        echo "$0: '$DEPLOY_GTK_VERSION' is not a valid GTK major version."
-        echo "Please set DEPLOY_GTK_VERSION to {2, 3, 4}."
-        exit 1
-esac
 
 echo "Installing GDK PixBufs"
 gdk_libdir="$(get_pkgconf_variable "libdir" "gdk-pixbuf-2.0" "$LD_GTK_LIBRARY_PATH")"
@@ -361,13 +263,6 @@ env LINUXDEPLOY_PLUGIN_MODE=1 "$LINUXDEPLOY" --appdir="$APPDIR" "${LIBRARIES[@]}
 # Create symbolic links as a workaround
 # Details: https://github.com/linuxdeploy/linuxdeploy-plugin-gtk/issues/24#issuecomment-1030026529
 echo "Manually setting rpath for GTK modules"
-PATCH_ARRAY=(
-    "$gtk3_immodulesdir"
-    "$gtk3_printbackendsdir"
-    "$gdk_pixbuf_moduledir"
-)
-for directory in "${PATCH_ARRAY[@]}"; do
-    while IFS= read -r -d '' file; do
-        ln $verbose -sf "${file/$LD_GTK_LIBRARY_PATH\//}" "$APPDIR/usr/lib"
-    done < <(find "$directory" -name '*.so' -print0)
-done
+while IFS= read -r -d '' file; do
+    ln $verbose -sf "${file/$LD_GTK_LIBRARY_PATH\//}" "$APPDIR/usr/lib"
+done < <(find "$gdk_pixbuf_moduledir" -name '*.so' -print0)
