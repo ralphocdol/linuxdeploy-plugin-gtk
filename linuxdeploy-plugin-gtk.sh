@@ -2,7 +2,6 @@
 
 # linuxdeploy GTK plugin, trimmed down for ffpwa-manager:
 #   - GTK4 only (no GTK2/GTK3 handling, no version auto-detection)
-#   - Wayland only (GDK_BACKEND=wayland)
 #   - no theme override: libadwaita styles itself and GTK follows the session
 #   - no GObject-introspection typelibs (a Rust app does not use them)
 #
@@ -188,7 +187,7 @@ cat > "$HOOKFILE" <<\EOF
 
 export APPDIR="${APPDIR:-"$(dirname "$(realpath "$0")")"}" # Workaround to run extracted AppImage
 export GTK_DATA_PREFIX="$APPDIR"
-export GDK_BACKEND=wayland # This app is Wayland-only: no X11, no XWayland
+export GDK_BACKEND=wayland,x11
 export XDG_DATA_DIRS="$APPDIR/usr/share:/usr/share${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}" # g_get_system_data_dirs() from GLib
 EOF
 
